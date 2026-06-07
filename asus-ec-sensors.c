@@ -67,6 +67,8 @@ static char *mutex_path_override;
 
 #define ASUS_HW_ACCESS_MUTEX_SB_PCI0_LPCB_SIO1_MUT0 "\\_SB_.PCI0.LPCB.SIO1.MUT0"
 
+#define ASUS_HW_ACCESS_MUTEX_SB_PCI0_LPCB_EC0_MUT0  "\\_SB.PCI0.LPCB.EC0.MUT0"
+
 #define MAX_IDENTICAL_BOARD_VARIATIONS	3
 
 /* Moniker for the ACPI global lock (':' is not allowed in ASL identifiers) */
@@ -200,6 +202,7 @@ enum board_family {
 	family_intel_400_series,
 	family_intel_600_series,
 	family_intel_700_series,
+	family_laptop_tuf_fx504,
 };
 
 /*
@@ -404,6 +407,13 @@ static const struct ec_sensor_info sensors_family_intel_700[] = {
 	[ec_sensor_temp_vrm] = EC_SENSOR("VRM", hwmon_temp, 1, 0x00, 0x33),
 	[ec_sensor_fan_cpu_opt] =
 		EC_SENSOR("CPU_Opt", hwmon_fan, 2, 0x00, 0xb0),
+};
+
+static const struct ec_sensor_info sensors_family_laptop_fx504[] = {
+    [ec_sensor_fan_cpu_opt] =
+        EC_SENSOR("CPU Fan", hwmon_fan, 2, 0x00, 0x66),
+    [ec_sensor_fan_vrm_hs] =
+        EC_SENSOR("GPU Fan", hwmon_fan, 2, 0x00, 0x68),
 };
 
 /* Shortcuts for common combinations */
@@ -796,6 +806,12 @@ static const struct ec_board_info board_info_strix_z790_i_gaming_wifi = {
 	.family = family_intel_700_series,
 };
 
+static const struct ec_board_info board_info_tuf_gaming_fx504ge = {
+	.sensors = SENSOR_FAN_CPU_OPT | SENSOR_FAN_VRM_HS,
+	.mutex_path = ASUS_HW_ACCESS_MUTEX_SB_PCI0_LPCB_EC0_MUT0,
+	.family = family_laptop_tuf_fx504,
+};
+
 static const struct ec_board_info board_info_tuf_gaming_x670e_plus = {
 	.sensors = SENSOR_TEMP_CPU | SENSOR_TEMP_CPU_PACKAGE |
 		SENSOR_TEMP_MB | SENSOR_TEMP_VRM |
@@ -828,6 +844,8 @@ static const struct ec_board_info board_info_zenith_ii_extreme = {
 	}
 
 static const struct dmi_system_id dmi_table[] = {
+	DMI_EXACT_MATCH_ASUS_BOARD_NAME("FX504GE",
+					&board_info_tuf_gaming_fx504ge),
 	DMI_EXACT_MATCH_ASUS_BOARD_NAME("MAXIMUS VI HERO",
 					&board_info_maximus_vi_hero),
 	DMI_EXACT_MATCH_ASUS_BOARD_NAME("PRIME X470-PRO",
@@ -1186,13 +1204,18 @@ static int asus_ec_block_read(const struct device *dev,
 	return status;
 }
 
-static inline s32 get_sensor_value(const struct ec_sensor_info *si, u8 *data)
+static inline s32 get_sensor_value(const struct ec_sensor_info *si, u8 *data, enum board_family family)
 {
+	bool little_endian = family == family_laptop_tuf_fx504;
+
 	if (is_sensor_data_signed(si)) {
 		switch (si->addr.components.size) {
 		case 1:
 			return (s8)*data;
 		case 2:
+			if (little_endian) {
+				return (s16)get_unaligned_le16(data);
+			}
 			return (s16)get_unaligned_be16(data);
 		case 4:
 			return (s32)get_unaligned_be32(data);
@@ -1204,6 +1227,9 @@ static inline s32 get_sensor_value(const struct ec_sensor_info *si, u8 *data)
 		case 1:
 			return *data;
 		case 2:
+			if (little_endian) {
+				return get_unaligned_le16(data);
+			}
 			return get_unaligned_be16(data);
 		case 4:
 			return get_unaligned_be32(data);
@@ -1221,7 +1247,7 @@ static void update_sensor_values(struct ec_sensors_data *ec, u8 *data)
 	sensor_end = ec->sensors + ec->nr_sensors;
 	for (s = ec->sensors; s != sensor_end; s++) {
 		si = ec->sensors_info + s->info_index;
-		s->cached_value = get_sensor_value(si, data);
+		s->cached_value = get_sensor_value(si, data, ec->board_info->family);
 		data += si->addr.components.size;
 	}
 }
@@ -1248,12 +1274,20 @@ static int update_ec_sensors(const struct device *dev,
 	return status;
 }
 
-static long scale_sensor_value(s32 value, int data_type)
+static long scale_sensor_value(s32 value, int data_type, enum board_family family)
 {
 	switch (data_type) {
 	case hwmon_curr:
 	case hwmon_temp:
 		return value * MILLI;
+	case hwmon_fan:
+		if (value == 0) {
+			return 0;
+		}
+		if (family == family_laptop_tuf_fx504) {
+			return 2156250 / value;
+		}
+        return value;
 	default:
 		return value;
 	}
@@ -1296,7 +1330,7 @@ static int asus_ec_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 	ret = get_cached_value_or_update(dev, sidx, state, &value);
 	if (!ret) {
 		*val = scale_sensor_value(value,
-					  get_sensor_info(state, sidx)->type);
+					  get_sensor_info(state, sidx)->type, state->board_info->family);
 	}
 
 	return ret;
@@ -1424,6 +1458,9 @@ static int asus_ec_probe(struct platform_device *pdev)
 	case family_intel_700_series:
 		ec_data->sensors_info = sensors_family_intel_700;
 		break;
+	case family_laptop_tuf_fx504:
+		ec_data->sensors_info = sensors_family_laptop_fx504;
+		break;
 	default:
 		dev_err(dev, "Unknown board family: %d",
 			ec_data->board_info->family);
@@ -1488,6 +1525,8 @@ static int asus_ec_probe(struct platform_device *pdev)
 
 	dev_info(dev, "board has %d EC sensors that span %d registers",
 		 ec_data->nr_sensors, ec_data->nr_registers);
+	dev_info(dev, "board family : %d",
+		 ec_data->board_info->family);
 
 	hwdev = devm_hwmon_device_register_with_info(dev, "asusec",
 						     ec_data, chip_info, NULL);

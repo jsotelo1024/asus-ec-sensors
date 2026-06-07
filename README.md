@@ -1,14 +1,11 @@
 # asus-ec-sensors
 
-## Linux HWMON sensors driver for ASUS motherboards to read sensor data from the embedded controller
+## Linux HWMON sensors driver for ASUS motherboards and ASUS laptops to read sensor data from the embedded controller
 
-Many ASUS motherboards do not publish all the available sensors via the Super I/O chip but the missing ones are
+Many ASUS motherboards and ASUS laptops do not publish all the available sensors via the Super I/O chip but the missing ones are
 available through the embedded controller (EC) registers.
 
 The EC registers do not provide critical values for the sensors and as such they are not published to the HWMON.
-
-This driver is available in the mainline kernel since version 5.18, and code in this repository is kept in sync with
-the hwmon-next branch.
 
 ## Supported motherboards
 
@@ -66,6 +63,10 @@ the hwmon-next branch.
  * ROG ZENITH II EXTREME ALPHA
  * TUF GAMING X670E PLUS
  * TUF GAMING X670E PLUS WIFI
+
+## Supported motherboards
+
+ * ASUS TUF GAMING FX504GE
 
 ## Installation
 
